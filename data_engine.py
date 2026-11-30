@@ -77,7 +77,7 @@ def sync_database_if_needed(force=False):
                 needs_rebuild = True
 
     if needs_rebuild:
-        print(f"Building SQLite database from {EXCEL_PATH}...")
+        print(f"Iniciando actualización de SQLite desde: {os.path.basename(EXCEL_PATH)}", flush=True)
         try:
             import shutil, tempfile, subprocess
             import openpyxl
@@ -86,6 +86,7 @@ def sync_database_if_needed(force=False):
             temp_excel = os.path.join(temp_dir, "temp_data_pesos_sync.xlsx")
             
             # Copy with PowerShell to safely read even if Excel has the file locked
+            print("   [1/5] Creando copia de lectura segura del Excel...", flush=True)
             try:
                 subprocess.run(
                     ['powershell', '-NoProfile', '-NonInteractive', '-Command', f'Copy-Item -LiteralPath \'{EXCEL_PATH}\' -Destination \'{temp_excel}\' -Force'],
@@ -99,6 +100,7 @@ def sync_database_if_needed(force=False):
                 except Exception:
                     read_path = EXCEL_PATH
 
+            print("   [2/5] Leyendo archivo Excel con openpyxl (esto toma ~20 segundos)...", flush=True)
             wb = openpyxl.load_workbook(read_path, data_only=True, read_only=True)
             conn = sqlite3.connect(DB_PATH, timeout=30.0)
             conn.execute("PRAGMA journal_mode=WAL;")
@@ -106,6 +108,7 @@ def sync_database_if_needed(force=False):
 
             # 1. Sheet SOBREPESOS (Fixed dehydration overweight % per packaging technology)
             if 'SOBREPESOS' in wb.sheetnames:
+                print("   [3/5] Cargando porcentajes de deshidratación ('SOBREPESOS')...", flush=True)
                 cur.execute('DROP TABLE IF EXISTS sobrepesos_tecnologia')
                 cur.execute('''
                     CREATE TABLE sobrepesos_tecnologia (
@@ -122,6 +125,7 @@ def sync_database_if_needed(force=False):
 
             # 2. Sheet Control Pesos (Sample measurements)
             ctrl_sheet_name = 'Control Pesos' if 'Control Pesos' in wb.sheetnames else wb.sheetnames[0]
+            print(f"   [4/5] Procesando datos de '{ctrl_sheet_name}'...", flush=True)
             ws_ctrl = wb[ctrl_sheet_name]
             rows_iter = ws_ctrl.iter_rows(values_only=True)
 
@@ -229,12 +233,14 @@ def sync_database_if_needed(force=False):
                 batch.append(row_tuple)
 
             cur.executemany(insert_sql, batch)
+            print(f"         -> {len(batch):,} muestreos cargados con éxito.", flush=True)
 
             for col in ['fecha', 'semana', 'turno', 'linea', 'viaje', 'formato', 'variedad', 'tipo_tecnologia', 'cliente']:
                 cur.execute(f'CREATE INDEX IF NOT EXISTS idx_{col} ON muestreos({col})')
 
             # 3. Sheet PRODUCCION (Total fruit production and kilograms per technology)
             if 'PRODUCCION' in wb.sheetnames:
+                print("   [5/5] Procesando hoja de 'PRODUCCION'...", flush=True)
                 ws_prod = wb['PRODUCCION']
                 cur.execute('DROP TABLE IF EXISTS produccion')
                 cur.execute('''
@@ -298,10 +304,11 @@ def sync_database_if_needed(force=False):
                 cur.execute('CREATE INDEX IF NOT EXISTS idx_prod_fecha ON produccion(fecha_contab)')
                 cur.execute('CREATE INDEX IF NOT EXISTS idx_prod_viaje ON produccion(viaje)')
                 cur.execute('CREATE INDEX IF NOT EXISTS idx_prod_tech ON produccion(tecnologia)')
+                print(f"         -> {len(prod_batch):,} registros de producción cargados.", flush=True)
 
             conn.commit()
             conn.close()
-            print("Database sync complete.")
+            print("   [OK] Base de datos SQLite sincronizada exitosamente.", flush=True)
         except Exception as err:
             print(f"Notice: Excel sync encountered an issue ({err}). Using existing database without interruption.")
             try:
